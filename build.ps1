@@ -31,8 +31,26 @@ if ($need) { Write-Host "no library defines: $need" }
 link /nologo /driver /subsystem:native /machine:arm64 /entry:FxDriverEntry /nodefaultlib /out:out\goodix.sys out\goodix.obj "/libpath:$klib" "/libpath:$wlib" ntoskrnl.lib hal.lib ntstrsafe.lib vhfkm.lib WdfLdr.lib WdfDriverEntry.lib BufferOverflowFastFailK.lib $extra
 if ($LASTEXITCODE) { throw 'link failed' }
 Copy-Item driver\goodix.inf out\
-$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Riva Test' -CertStoreLocation Cert:\CurrentUser\My
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Riva Test' -NotBefore (Get-Date '2020-01-01') -NotAfter (Get-Date '2035-01-01') -CertStoreLocation Cert:\CurrentUser\My
 $sign = (Get-ChildItem pk, "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object FullName -like '*x64*' | Select-Object -First 1).FullName
 & $sign sign /fd SHA256 /sha1 $cert.Thumbprint out\goodix.sys
 if ($LASTEXITCODE) { throw 'sign failed' }
+$inf2cat = (Get-ChildItem pk, "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter Inf2Cat.exe | Select-Object -First 1).FullName
+if (-not $inf2cat) { throw 'Inf2Cat not found' }
 Remove-Item out\goodix.obj
+& $inf2cat /driver:out /os:10_RS3_ARM64 /uselocaltime
+if ($LASTEXITCODE) { throw 'inf2cat failed' }
+& $sign sign /fd SHA256 /sha1 $cert.Thumbprint out\goodix.cat
+if ($LASTEXITCODE) { throw 'cat sign failed' }
+# trust.reg: imports the test certificate into the phone's offline SOFTWARE hive
+Export-Certificate -Cert $cert -FilePath out\goodix.cer | Out-Null
+$reg = 'Windows Registry Editor Version 5.00', ''
+foreach ($store in 'Root','TrustedPublisher') {
+  certutil -f -addstore $store out\goodix.cer
+  if ($LASTEXITCODE) { throw "addstore $store failed" }
+  reg export "HKLM\SOFTWARE\Microsoft\SystemCertificates\$store\Certificates\$($cert.Thumbprint)" tmp.reg /y
+  if ($LASTEXITCODE) { throw "reg export $store failed" }
+  $reg += Get-Content tmp.reg | Select-Object -Skip 1 | ForEach-Object { $_.Replace('HKEY_LOCAL_MACHINE\SOFTWARE\', 'HKEY_LOCAL_MACHINE\RIVASW\') }
+}
+$reg | Set-Content out\trust.reg -Encoding Unicode
+Remove-Item tmp.reg
