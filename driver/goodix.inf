@@ -1,0 +1,39 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%M%
+DriverVer=12/22/2026,0.1.0.0
+PnpLockdown=1
+[DestinationDirs]
+DefaultDestDir=13
+[SourceDisksNames]
+1=%M%
+[SourceDisksFiles]
+goodix.sys=1
+[Manufacturer]
+%M%=Std,NTARM64
+[Std.NTARM64]
+%D%=Gt,ACPI\FTSC5346
+[Gt.NT]
+CopyFiles=Files
+[Files]
+goodix.sys
+[Gt.NT.HW]
+AddReg=Filter
+[Filter]
+HKR,,"LowerFilters",0x00010000,"vhf"
+[Gt.NT.Services]
+AddService=goodix,2,Svc
+[Svc]
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\goodix.sys
+[Gt.NT.Wdf]
+KmdfService=goodix,Wdf
+[Wdf]
+KmdfLibraryVersion=1.15
+[Strings]
+M="Riva Experimental"
+D="Goodix GT917D Touch (experimental)"
