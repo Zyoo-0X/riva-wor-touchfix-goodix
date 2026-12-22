@@ -9,7 +9,7 @@
 #define R(o) READ_REGISTER_ULONG((PULONG)(c->Regs + (o)))
 #define W(o, v) WRITE_REGISTER_ULONG((PULONG)(c->Regs + (o)), (v))
 
-typedef struct { PUCHAR Regs; SIZE_T Len; VHFHANDLE Vhf; WDFTIMER Timer; UCHAR Down; USHORT X[16], Y[16]; ULONG Errors; } CTX;
+typedef struct { PUCHAR Regs; SIZE_T Len; VHFHANDLE Vhf; WDFTIMER Timer; UCHAR Down; USHORT X[16], Y[16]; ULONG Errors; volatile LONG Stop; } CTX;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(CTX, Ctx)
 
 #pragma pack(push, 1)
@@ -95,7 +95,7 @@ static VOID GtAck(CTX *c)
     Xfer(c, t, sizeof(t), NULL, 0);
 }
 
-static VOID Poll(WDFTIMER timer)
+static VOID PollOnce(WDFTIMER timer)
 {
     CTX *c = Ctx(WdfTimerGetParentObject(timer));
     UCHAR st, p[8], n, i, now = 0, slot = 0, seen[16] = { 0 };
@@ -123,6 +123,14 @@ static VOID Poll(WDFTIMER timer)
     if (!slot) return;
     x.reportBuffer = (PUCHAR)&r; x.reportBufferLen = sizeof(r); x.reportId = 1;
     VhfReadReportSubmit(c->Vhf, &x);
+}
+
+/* passive-level KMDF timers cannot be periodic, so re-arm after each poll */
+static VOID Poll(WDFTIMER timer)
+{
+    CTX *c = Ctx(WdfTimerGetParentObject(timer));
+    PollOnce(timer);
+    if (!c->Stop) WdfTimerStart(timer, WDF_REL_TIMEOUT_IN_MS(15));
 }
 
 static VOID GetFeature(PVOID context, VHFOPERATIONHANDLE op, PVOID opctx, PHID_XFER_PACKET p)
@@ -161,13 +169,14 @@ static NTSTATUS D0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE prev)
     Log("GT id read status=0x%08X id=%s i2c=0x%08X\r\n", s, id, R(0x404));
     if (!NT_SUCCESS(s)) return s;
     GtAck(c);
+    c->Stop = 0;
     WdfTimerStart(c->Timer, WDF_REL_TIMEOUT_IN_MS(100));
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS D0Exit(WDFDEVICE dev, WDF_POWER_DEVICE_STATE next)
 {
-    UNREFERENCED_PARAMETER(next); WdfTimerStop(Ctx(dev)->Timer, TRUE); return STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(next); Ctx(dev)->Stop = 1; WdfTimerStop(Ctx(dev)->Timer, TRUE); return STATUS_SUCCESS;
 }
 
 static VOID Cleanup(WDFOBJECT o)
@@ -186,17 +195,18 @@ static NTSTATUS DeviceAdd(WDFDRIVER drv, PWDFDEVICE_INIT init)
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&a, CTX); a.EvtCleanupCallback = Cleanup;
     s = WdfDeviceCreate(&init, &a, &dev); if (!NT_SUCCESS(s)) return s;
     c = Ctx(dev);
-    WDF_TIMER_CONFIG_INIT_PERIODIC(&t, Poll, 15); t.AutomaticSerialization = FALSE;
+    WDF_TIMER_CONFIG_INIT(&t, Poll); t.AutomaticSerialization = FALSE;
     WDF_OBJECT_ATTRIBUTES_INIT(&a); a.ParentObject = dev; a.ExecutionLevel = WdfExecutionLevelPassive;
-    s = WdfTimerCreate(&t, &a, &c->Timer); if (!NT_SUCCESS(s)) return s;
+    s = WdfTimerCreate(&t, &a, &c->Timer); Log("timer 0x%08X\r\n", s); if (!NT_SUCCESS(s)) return s;
     VHF_CONFIG_INIT(&v, WdfDeviceWdmGetDeviceObject(dev), sizeof(Desc), Desc);
     v.EvtVhfAsyncOperationGetFeature = GetFeature;
-    s = VhfCreate(&v, &c->Vhf); if (!NT_SUCCESS(s)) return s;
-    return VhfStart(c->Vhf);
+    s = VhfCreate(&v, &c->Vhf); Log("VhfCreate 0x%08X\r\n", s); if (!NT_SUCCESS(s)) return s;
+    s = VhfStart(c->Vhf); Log("VhfStart 0x%08X\r\n", s);
+    return s;
 }
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT obj, PUNICODE_STRING path)
 {
-    WDF_DRIVER_CONFIG cfg; WDF_DRIVER_CONFIG_INIT(&cfg, DeviceAdd);
+    WDF_DRIVER_CONFIG cfg; Log("DriverEntry\r\n"); WDF_DRIVER_CONFIG_INIT(&cfg, DeviceAdd);
     return WdfDriverCreate(obj, path, WDF_NO_OBJECT_ATTRIBUTES, &cfg, WDF_NO_HANDLE);
 }
