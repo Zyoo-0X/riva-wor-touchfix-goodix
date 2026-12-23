@@ -148,6 +148,7 @@ static NTSTATUS Prepare(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(tr, i);
         if (d && d->Type == CmResourceTypeMemory) {   /* first memory range = I2C controller */
             c->Len = d->u.Memory.Length;
+            Log("i2c base=0x%08X len=0x%X\r\n", d->u.Memory.Start.LowPart, d->u.Memory.Length);
             c->Regs = MmMapIoSpaceEx(d->u.Memory.Start, c->Len, PAGE_READWRITE | PAGE_NOCACHE);
             break;
         }
@@ -162,9 +163,47 @@ static NTSTATUS Release(WDFDEVICE dev, WDFCMRESLIST tr)
     c->Regs = NULL; return STATUS_SUCCESS;
 }
 
+/* MSM8917 TLMM: one 4 KB tile per GPIO; +0 = config, +4 = in/out.
+ * Pins from the Android device tree: SDA/SCL = 10/11 (function 3 = blsp_i2c3), RST = 64, INT = 65. */
+#define TLMM_BASE 0x01000000
+#define CFG_OUT  ((3 << 6) | (1 << 9))   /* GPIO, 8 mA, output */
+#define CFG_IN   ((3 << 6) | 3)          /* GPIO, 8 mA, input, pull-up */
+
+static VOID Sleep(LONG ms)
+{
+    LARGE_INTEGER t; t.QuadPart = -10000LL * ms; KeDelayExecutionThread(KernelMode, FALSE, &t);
+}
+
+static NTSTATUS GtPowerUp(VOID)
+{
+    static const ULONG pin[4] = { 10, 11, 64, 65 };
+    PULONG g[4] = { 0 }; int i; NTSTATUS s = STATUS_SUCCESS;
+    for (i = 0; i < 4; i++) {
+        PHYSICAL_ADDRESS pa; pa.QuadPart = TLMM_BASE + 0x1000 * pin[i];
+        g[i] = (PULONG)MmMapIoSpaceEx(pa, 8, PAGE_READWRITE | PAGE_NOCACHE);
+        if (!g[i]) { s = STATUS_INSUFFICIENT_RESOURCES; goto done; }
+        Log("gpio%u cfg=0x%08X io=0x%08X\r\n", pin[i], READ_REGISTER_ULONG(g[i]), READ_REGISTER_ULONG(g[i] + 1));
+    }
+    for (i = 0; i < 2; i++)                       /* SDA/SCL to I2C if not already */
+        if (((READ_REGISTER_ULONG(g[i]) >> 2) & 0xF) != 3) WRITE_REGISTER_ULONG(g[i], 3 << 2);
+    /* reset with INT held low selects address 0x5D */
+    WRITE_REGISTER_ULONG(g[2] + 1, 0); WRITE_REGISTER_ULONG(g[3] + 1, 0);
+    WRITE_REGISTER_ULONG(g[2], CFG_OUT); WRITE_REGISTER_ULONG(g[3], CFG_OUT);
+    Sleep(20);
+    WRITE_REGISTER_ULONG(g[2] + 1, 2);            /* release reset */
+    Sleep(10);
+    Sleep(50);
+    WRITE_REGISTER_ULONG(g[3], CFG_IN);           /* give INT back to the chip */
+    Sleep(50);
+done:
+    for (i = 0; i < 4; i++) if (g[i]) MmUnmapIoSpace(g[i], 8);
+    return s;
+}
+
 static NTSTATUS D0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE prev)
 {
     CTX *c = Ctx(dev); UCHAR id[5] = { 0 }; NTSTATUS s; UNREFERENCED_PARAMETER(prev);
+    s = GtPowerUp(); if (!NT_SUCCESS(s)) return s;
     s = GtRead(c, 0x8140, id, 4);
     Log("GT id read status=0x%08X id=%s i2c=0x%08X\r\n", s, id, R(0x404));
     if (!NT_SUCCESS(s)) return s;
