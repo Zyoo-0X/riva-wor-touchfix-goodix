@@ -16,7 +16,7 @@ Experimental Goodix touchscreen driver for the **Xiaomi Redmi 5A (riva)** runnin
 
 ## Requirements
 
-- Redmi 5A with Windows on ARM already installed and booting through `Mu-riva.img`
+- Redmi 5A with Windows on ARM already installed and booting through `Mu-riva.img` (see [Credits](#credits))
 - TWRP, `adb` and `fastboot`
 - A Windows PC with PowerShell run as **Administrator**
 
@@ -91,3 +91,7 @@ Open **Actions → build → Run workflow**, then download the `goodix-driver` a
 ## Hardware notes
 
 ACPI ID `ACPI\FTSC5346`, I2C controller `0x78B7000` (from Android), SDA/SCL GPIO10/11, reset GPIO64, interrupt GPIO65. The driver does not manage the chip's power supplies.
+
+## Credits
+
+Thank you to [skglab-dev/woa-riva](https://github.com/skglab-dev/woa-riva) and its contributors for the guide to running Windows on ARM on the Redmi 5A: [Alternative partition guide](https://github.com/skglab-dev/woa-riva/blob/main/guide/1-altpartition.md). This project builds on that work.
